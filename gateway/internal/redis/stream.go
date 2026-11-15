@@ -11,6 +11,7 @@ func PublishWorkflow(workflow models.Workflow) error {
 		Stream: "agent_tasks",
 		Values: map[string]interface{}{
 			"workflow_id": workflow.ID,
+			"task_key":    workflow.ID,
 		},
 	}).Result()
 	return err

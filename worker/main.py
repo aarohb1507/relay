@@ -12,46 +12,57 @@ def process_message(connection, message_id, values):
     workflow_id = values.get("workflow_id")
     if not workflow_id:
         raise ValueError("agent task is missing workflow_id")
+    task_key = values.get("task_key") or workflow_id
+    if task_key != workflow_id:
+        raise ValueError("agent task key does not match workflow_id")
 
     workflow = db.load_workflow(connection, workflow_id)
     if workflow is None:
         raise ValueError(f"workflow {workflow_id} was not found")
+    if workflow["status"] == "SUCCESS":
+        redis_client.acknowledge(message_id)
+        return
 
     step_number = workflow["current_step"]
     action_key = f"{workflow_id}:step:{step_number}:fake"
 
-    if db.has_success(connection, action_key):
+    db.acquire_action_lock(connection, action_key)
+    try:
+        if db.has_success(connection, action_key):
+            redis_client.acknowledge(message_id)
+            return
+
+        input_payload = {
+            "task": workflow["task"],
+            "step_number": step_number,
+            "task_key": task_key,
+        }
+        db.write_intent(
+            connection,
+            workflow_id,
+            step_number,
+            action_key,
+            input_payload,
+        )
+        redis_client.publish_event(workflow_id, "RUNNING")
+
+        output_payload = fake_provider.execute(workflow["task"])
+        result_payload = {
+            "input": input_payload,
+            "output": output_payload,
+        }
+        db.write_success_and_complete(
+            connection,
+            workflow_id,
+            step_number,
+            action_key,
+            result_payload,
+        )
+        redis_client.publish_event(workflow_id, "SUCCESS", output_payload)
         redis_client.acknowledge(message_id)
-        return
-
-    input_payload = {
-        "task": workflow["task"],
-        "step_number": step_number,
-    }
-    db.write_intent(
-        connection,
-        workflow_id,
-        step_number,
-        action_key,
-        input_payload,
-    )
-    redis_client.publish_event(workflow_id, "RUNNING")
-
-    output_payload = fake_provider.execute(workflow["task"])
-    result_payload = {
-        "input": input_payload,
-        "output": output_payload,
-    }
-    db.write_success_and_complete(
-        connection,
-        workflow_id,
-        step_number,
-        action_key,
-        result_payload,
-    )
-    redis_client.publish_event(workflow_id, "SUCCESS", output_payload)
-    redis_client.acknowledge(message_id)
-    logger.info("completed workflow %s", workflow_id)
+        logger.info("completed workflow %s", workflow_id)
+    finally:
+        db.release_action_lock(connection, action_key)
 
 
 def process_batch(connection, messages):

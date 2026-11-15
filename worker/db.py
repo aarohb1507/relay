@@ -64,6 +64,16 @@ def has_success(connection, action_key):
         return cursor.fetchone() is not None
 
 
+def acquire_action_lock(connection, action_key):
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(hashtext(%s))", (action_key,))
+
+
+def release_action_lock(connection, action_key):
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", (action_key,))
+
+
 def write_intent(connection, workflow_id, step_number, action_key, payload):
     with transaction(connection):
         with connection.cursor() as cursor:
