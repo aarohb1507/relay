@@ -12,13 +12,15 @@ def process_message(connection, message_id, values):
     workflow_id = values.get("workflow_id")
     if not workflow_id:
         raise ValueError("agent task is missing workflow_id")
-    task_key = values.get("task_key") or workflow_id
-    if task_key != workflow_id:
-        raise ValueError("agent task key does not match workflow_id")
+    task_key = values.get("task_key")
+    if not task_key:
+        raise ValueError("agent task is missing task_key")
 
     workflow = db.load_workflow(connection, workflow_id)
     if workflow is None:
         raise ValueError(f"workflow {workflow_id} was not found")
+    if task_key != workflow["idempotency_key"]:
+        raise ValueError("agent task key does not match workflow idempotency key")
     if workflow["status"] == "SUCCESS":
         redis_client.acknowledge(message_id)
         return

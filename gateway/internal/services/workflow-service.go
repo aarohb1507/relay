@@ -22,7 +22,7 @@ func CreateWorkflow(request models.CreateWorkflowRequest) (models.Workflow, erro
 		log.Printf("workflow %s remains pending queue delivery: %v", workflow.ID, err)
 		return workflow, nil
 	}
-	if err := repository.MarkWorkflowQueued(workflow.ID); err != nil {
+	if err := repository.MarkWorkflowQueued(workflow.ID, workflow.IdempotencyKey); err != nil {
 		return models.Workflow{}, err
 	}
 	workflow.QueueStatus = "QUEUED"
@@ -50,7 +50,7 @@ func StartQueueReconciler() {
 					log.Printf("queue reconciler could not publish workflow %s: %v", workflow.ID, err)
 					continue
 				}
-				if err := repository.MarkWorkflowQueued(workflow.ID); err != nil {
+				if err := repository.MarkWorkflowQueued(workflow.ID, workflow.IdempotencyKey); err != nil {
 					log.Printf("queue reconciler could not mark workflow %s queued: %v", workflow.ID, err)
 				}
 			}

@@ -166,14 +166,23 @@ func ListPendingQueueWorkflows() ([]models.Workflow, error) {
 	return workflows, nil
 }
 
-func MarkWorkflowQueued(id string) error {
-	_, err := db.DB.Exec(`
+func MarkWorkflowQueued(id, taskKey string) error {
+	result, err := db.DB.Exec(`
 		UPDATE workflows
 		SET queue_status = 'QUEUED', updated_at = NOW()
-		WHERE id = $1 AND queue_status = 'PENDING'
-	`, id)
+		WHERE id = $1
+		  AND idempotency_key = $2
+		  AND queue_status = 'PENDING'
+	`, id, taskKey)
 	if err != nil {
 		return fmt.Errorf("mark workflow queued: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("inspect workflow queue update: %w", err)
+	}
+	if rows != 1 {
+		return fmt.Errorf("workflow queue key did not match pending workflow")
 	}
 	return nil
 }
