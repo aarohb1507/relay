@@ -7,6 +7,7 @@ import (
 	"relay/gateway/internal/events"
 	"relay/gateway/internal/handlers"
 	"relay/gateway/internal/redis"
+	"relay/gateway/internal/services"
 )
 
 func rootHandler(w http.ResponseWriter, r *http.Request) {
@@ -17,6 +18,7 @@ func main() {
 
 	db.Connect()
 	redis.Connect()
+	services.StartQueueReconciler()
 	redis.StartSubscriber(events.Send)
 
 	http.HandleFunc("/", rootHandler)

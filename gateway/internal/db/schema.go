@@ -9,6 +9,7 @@ func CreateV2Tables() {
 	CREATE TABLE IF NOT EXISTS workflows (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+		queue_status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
 		current_step INT NOT NULL DEFAULT 1,
 		max_tokens INT NOT NULL DEFAULT 10000,
 		task_payload JSONB NOT NULL,
@@ -24,6 +25,9 @@ func CreateV2Tables() {
 
 	ALTER TABLE workflows
 		ADD COLUMN IF NOT EXISTS secret_ref VARCHAR(256);
+
+	ALTER TABLE workflows
+		ADD COLUMN IF NOT EXISTS queue_status VARCHAR(32) NOT NULL DEFAULT 'PENDING';
 
 	CREATE TABLE IF NOT EXISTS wal_events (
 		id BIGSERIAL PRIMARY KEY,

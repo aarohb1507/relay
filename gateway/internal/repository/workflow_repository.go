@@ -34,7 +34,7 @@ func CreateOrGetWorkflow(request models.CreateWorkflowRequest) (models.Workflow,
 	// Return an existing workflow before attempting a new insert.
 	var workflow models.Workflow
 	err = scanWorkflow(tx.QueryRow(`
-		SELECT id, status, current_step, max_tokens, task_payload,
+		SELECT id, status, queue_status, current_step, max_tokens, task_payload,
 		       secret_ref, idempotency_key, created_at, updated_at
 		FROM workflows
 		WHERE idempotency_key = $1
@@ -55,7 +55,7 @@ func CreateOrGetWorkflow(request models.CreateWorkflowRequest) (models.Workflow,
 			INSERT INTO workflows (status, max_tokens, task_payload, secret_ref, idempotency_key)
 			VALUES ('PENDING', $1, $2, $3, $4)
 			ON CONFLICT (idempotency_key) DO NOTHING
-			RETURNING id, status, current_step, max_tokens, task_payload,
+			RETURNING id, status, queue_status, current_step, max_tokens, task_payload,
 			          secret_ref, idempotency_key, created_at, updated_at
 		`, maxTokens, taskPayload, request.SecretRef, request.IdempotencyKey)
 	} else {
@@ -63,7 +63,7 @@ func CreateOrGetWorkflow(request models.CreateWorkflowRequest) (models.Workflow,
 			INSERT INTO workflows (id, status, max_tokens, task_payload, secret_ref, idempotency_key)
 			VALUES ($1, 'PENDING', $2, $3, $4, $5)
 			ON CONFLICT (idempotency_key) DO NOTHING
-			RETURNING id, status, current_step, max_tokens, task_payload,
+			RETURNING id, status, queue_status, current_step, max_tokens, task_payload,
 			          secret_ref, idempotency_key, created_at, updated_at
 		`, request.WorkflowID, maxTokens, taskPayload, request.SecretRef, request.IdempotencyKey)
 	}
@@ -72,7 +72,7 @@ func CreateOrGetWorkflow(request models.CreateWorkflowRequest) (models.Workflow,
 	err = scanWorkflow(row, &workflow)
 	if err == sql.ErrNoRows {
 		err = scanWorkflow(tx.QueryRow(`
-			SELECT id, status, current_step, max_tokens, task_payload,
+			SELECT id, status, queue_status, current_step, max_tokens, task_payload,
 			       secret_ref, idempotency_key, created_at, updated_at
 			FROM workflows
 			WHERE idempotency_key = $1
@@ -97,7 +97,7 @@ func CreateOrGetWorkflow(request models.CreateWorkflowRequest) (models.Workflow,
 func GetWorkflow(id string) (models.Workflow, bool, error) {
 	var workflow models.Workflow
 	err := scanWorkflow(db.DB.QueryRow(`
-		SELECT id, status, current_step, max_tokens, task_payload,
+		SELECT id, status, queue_status, current_step, max_tokens, task_payload,
 		       secret_ref, idempotency_key, created_at, updated_at
 		FROM workflows
 		WHERE id = $1
@@ -120,6 +120,7 @@ func scanWorkflow(row rowScanner, workflow *models.Workflow) error {
 	err := row.Scan(
 		&workflow.ID,
 		&workflow.Status,
+		&workflow.QueueStatus,
 		&workflow.CurrentStep,
 		&workflow.MaxTokens,
 		&taskPayload,
@@ -133,6 +134,46 @@ func scanWorkflow(row rowScanner, workflow *models.Workflow) error {
 	}
 	if err := json.Unmarshal(taskPayload, &workflow.Task); err != nil {
 		return fmt.Errorf("decode workflow task: %w", err)
+	}
+	return nil
+}
+
+func ListPendingQueueWorkflows() ([]models.Workflow, error) {
+	rows, err := db.DB.Query(`
+		SELECT id, status, queue_status, current_step, max_tokens, task_payload,
+		       secret_ref, idempotency_key, created_at, updated_at
+		FROM workflows
+		WHERE queue_status = 'PENDING'
+		ORDER BY created_at
+		LIMIT 100
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list pending queue workflows: %w", err)
+	}
+	defer rows.Close()
+
+	var workflows []models.Workflow
+	for rows.Next() {
+		var workflow models.Workflow
+		if err := scanWorkflow(rows, &workflow); err != nil {
+			return nil, fmt.Errorf("scan pending queue workflow: %w", err)
+		}
+		workflows = append(workflows, workflow)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate pending queue workflows: %w", err)
+	}
+	return workflows, nil
+}
+
+func MarkWorkflowQueued(id string) error {
+	_, err := db.DB.Exec(`
+		UPDATE workflows
+		SET queue_status = 'QUEUED', updated_at = NOW()
+		WHERE id = $1 AND queue_status = 'PENDING'
+	`, id)
+	if err != nil {
+		return fmt.Errorf("mark workflow queued: %w", err)
 	}
 	return nil
 }

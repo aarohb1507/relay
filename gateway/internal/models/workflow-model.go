@@ -26,6 +26,7 @@ type CreateWorkflowRequest struct {
 type Workflow struct {
 	ID             string       `json:"workflow_id"`
 	Status         string       `json:"status"`
+	QueueStatus    string       `json:"queue_status"`
 	CurrentStep    int          `json:"current_step"`
 	MaxTokens      int          `json:"max_tokens"`
 	Task           WorkflowTask `json:"task"`

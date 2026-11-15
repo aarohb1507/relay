@@ -13,6 +13,8 @@ This file tracks what is shipped in Relay v2. The v2 specification and implement
 - A newly created workflow publishes one `workflow_id` to the Redis `agent_tasks` stream.
 - Existing workflow submissions do not publish a second Redis task.
 - Raw provider credentials are not stored; callers provide a secret reference.
+- `workflows.queue_status` records whether the master task is still pending or has been published.
+- A gateway reconciler retries committed workflows whose queue status remains `PENDING`.
 
 ### v2-only cleanup
 
