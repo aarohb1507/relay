@@ -158,6 +158,61 @@ class RelayE2ETestSuiteV1(unittest.TestCase):
         self.assertEqual(fetched["workflow_id"], workflow_id)
         self.assertEqual(fetched["idempotency_key"], idem_key)
 
+    def _insert_pending_workflow(self, goal, idem_key):
+        workflow_id = str(uuid.uuid4())
+        task_payload = json.dumps({"goal": goal, "params": {"suite": "v1"}})
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO workflows (
+                    id, status, queue_status, current_step,
+                    max_tokens, task_payload, secret_ref, idempotency_key
+                )
+                VALUES (%s, 'PENDING', 'PENDING', 1, 5000, %s, 'vault://v1', %s)
+                """,
+                (workflow_id, task_payload, idem_key),
+            )
+        return workflow_id
+
+    def _wait_for_queue_status(self, workflow_id, expected="QUEUED", timeout_sec=8):
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            row = self.get_workflow_row(workflow_id)
+            if row and row[1] == expected:
+                return row
+            time.sleep(0.4)
+        self.fail(f"Workflow {workflow_id} did not reach queue_status={expected}")
+
+    def test_02_queue_reconciler_publishes_missing_task(self):
+        """A PENDING workflow missing from Redis is published and marked QUEUED."""
+        idem_key = f"v1-reconcile-missing-{uuid.uuid4().hex[:10]}"
+        workflow_id = self._insert_pending_workflow(
+            "Reconcile workflow missing from Redis",
+            idem_key,
+        )
+        self.assertEqual(self.count_stream_tasks(workflow_id, idem_key), 0)
+
+        row = self._wait_for_queue_status(workflow_id, "QUEUED")
+        self.assertEqual(row[1], "QUEUED")
+        self.assertEqual(self.count_stream_tasks(workflow_id, idem_key), 1)
+
+    def test_03_queue_reconciler_repairs_already_queued_task(self):
+        """A PENDING workflow already in Redis is repaired to QUEUED without duplication."""
+        idem_key = f"v1-reconcile-repair-{uuid.uuid4().hex[:10]}"
+        workflow_id = self._insert_pending_workflow(
+            "Reconcile workflow already present in Redis",
+            idem_key,
+        )
+        redis_client.client.xadd(
+            redis_client.STREAM_NAME,
+            {"workflow_id": workflow_id, "task_key": idem_key},
+        )
+        self.assertEqual(self.count_stream_tasks(workflow_id, idem_key), 1)
+
+        row = self._wait_for_queue_status(workflow_id, "QUEUED")
+        self.assertEqual(row[1], "QUEUED")
+        self.assertEqual(self.count_stream_tasks(workflow_id, idem_key), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
