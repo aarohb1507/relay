@@ -44,9 +44,6 @@ class RelayE2ETestSuiteV1(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.conn = db.connect()
-        cls.conn.autocommit = True
-
         if not is_port_open(GATEWAY_HOST, GATEWAY_PORT):
             fd, cls.gateway_bin = tempfile.mkstemp(prefix="relay-gateway-v1-")
             os.close(fd)
@@ -63,6 +60,9 @@ class RelayE2ETestSuiteV1(unittest.TestCase):
                 text=True,
             )
             cls._wait_for_gateway()
+
+        cls.conn = db.connect()
+        cls.conn.autocommit = True
 
     @classmethod
     def tearDownClass(cls):
@@ -212,6 +212,116 @@ class RelayE2ETestSuiteV1(unittest.TestCase):
         row = self._wait_for_queue_status(workflow_id, "QUEUED")
         self.assertEqual(row[1], "QUEUED")
         self.assertEqual(self.count_stream_tasks(workflow_id, idem_key), 1)
+
+    def get_wal_events(self, workflow_id):
+        with self.conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT step_number, idempotency_key, event_type, payload
+                FROM wal_events
+                WHERE workflow_id = %s
+                ORDER BY id
+                """,
+                (workflow_id,),
+            )
+            return cur.fetchall()
+
+    def drain_stream(self, max_messages=50):
+        redis_client.ensure_consumer_group()
+        worker_conn = db.connect()
+        processed = []
+        try:
+            for _ in range(max_messages):
+                pending = redis_client.read_pending()
+                if pending and pending[0][1]:
+                    batch = pending
+                else:
+                    batch = redis_client.client.xreadgroup(
+                        groupname=redis_client.GROUP_NAME,
+                        consumername=redis_client.CONSUMER_NAME,
+                        streams={redis_client.STREAM_NAME: ">"},
+                        count=1,
+                        block=500,
+                    )
+                if not batch or not batch[0][1]:
+                    break
+                for _, stream_messages in batch:
+                    for message_id, values in stream_messages:
+                        worker_main.process_message(worker_conn, message_id, values)
+                        processed.append((message_id, values.get("workflow_id")))
+        finally:
+            worker_conn.close()
+        return processed
+
+    def test_04_worker_wal_execution_and_ack(self):
+        """Worker writes WAL INTENT, runs provider, commits SUCCESS, and ACKs Redis."""
+        idem_key = f"v1-worker-exec-{uuid.uuid4().hex[:10]}"
+        payload = {
+            "idempotency_key": idem_key,
+            "max_tokens": 5000,
+            "secret_ref": "vault://secrets/v1-worker",
+            "task": {
+                "goal": "Execute WAL-protected deterministic tool call",
+                "prompt": "Run step 1 through fake_provider",
+                "params": {"action": "charge_and_provision"},
+            },
+        }
+        status_code, created = self.http_json("POST", "/v1/workflows/execute", payload)
+        self.assertEqual(status_code, 202)
+        workflow_id = created["workflow_id"]
+
+        self.drain_stream()
+
+        wf_row = self.get_workflow_row(workflow_id)
+        self.assertEqual(wf_row[0], "SUCCESS")
+        self.assertEqual(wf_row[1], "QUEUED")
+        self.assertEqual(wf_row[2], 2)
+
+        wal_rows = self.get_wal_events(workflow_id)
+        self.assertEqual([r[2] for r in wal_rows], ["INTENT", "SUCCESS"])
+        expected_action_key = f"{workflow_id}:step:1:fake"
+        self.assertEqual(wal_rows[0][1], expected_action_key)
+        self.assertEqual(wal_rows[1][1], expected_action_key)
+        self.assertTrue(wal_rows[1][3]["output"]["processed"])
+
+        pending_info = redis_client.client.xpending(
+            redis_client.STREAM_NAME,
+            redis_client.GROUP_NAME,
+        )
+        self.assertEqual(pending_info["pending"], 0)
+
+    def test_05_duplicate_task_injection_protection(self):
+        """Re-delivering a task for a completed workflow is ACKed without re-execution."""
+        idem_key = f"v1-dup-protect-{uuid.uuid4().hex[:10]}"
+        payload = {
+            "idempotency_key": idem_key,
+            "max_tokens": 5000,
+            "secret_ref": "vault://secrets/v1-dup",
+            "task": {
+                "goal": "Ensure effectively-once protection against duplicate delivery",
+                "params": {"attempt": 1},
+            },
+        }
+        _, created = self.http_json("POST", "/v1/workflows/execute", payload)
+        workflow_id = created["workflow_id"]
+
+        self.drain_stream()
+        self.assertEqual(len(self.get_wal_events(workflow_id)), 2)
+
+        # Inject a duplicate master task into Redis Streams
+        redis_client.client.xadd(
+            redis_client.STREAM_NAME,
+            {"workflow_id": workflow_id, "task_key": idem_key},
+        )
+        self.drain_stream()
+
+        wal_after = self.get_wal_events(workflow_id)
+        self.assertEqual(len(wal_after), 2)
+        pending_info = redis_client.client.xpending(
+            redis_client.STREAM_NAME,
+            redis_client.GROUP_NAME,
+        )
+        self.assertEqual(pending_info["pending"], 0)
 
 
 if __name__ == "__main__":
